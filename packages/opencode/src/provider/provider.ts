@@ -46,6 +46,7 @@ import { GoogleAuth } from "google-auth-library"
 import { ProviderTransform } from "./transform"
 import { Installation } from "../installation"
 
+const DEFAULT_HEADER_TIMEOUT = 300_000
 const DEFAULT_CHUNK_TIMEOUT = 120_000
 
 export namespace Provider {
@@ -90,7 +91,7 @@ export namespace Provider {
   function wrapSSE(res: Response, ms: number, ctl: AbortController) {
     if (typeof ms !== "number" || ms <= 0) return res
     if (!res.body) return res
-    if (!res.headers.get("content-type")?.includes("text/event-stream")) return res
+    if (!res.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) return res
 
     const reader = res.body.getReader()
     const body = new ReadableStream<Uint8Array>({
@@ -1178,14 +1179,25 @@ export namespace Provider {
           }
         }
 
-        const res = await fetchFn(input, {
-          ...opts,
-          // @ts-ignore see here: https://github.com/oven-sh/bun/issues/16682
-          timeout: false,
-        })
-
-        if (!chunkAbortCtl) return res
-        return wrapSSE(res, chunkTimeout, chunkAbortCtl)
+        // Bound connect/upload and the wait for headers without limiting a healthy stream.
+        // Explicit timeouts already cover the entire request, and false opts out.
+        const timer =
+          chunkAbortCtl && options["timeout"] == null
+            ? setTimeout(() => {
+                chunkAbortCtl.abort(new Error("Timed out waiting for provider response headers"))
+              }, DEFAULT_HEADER_TIMEOUT)
+            : undefined
+        try {
+          const res = await fetchFn(input, {
+            ...opts,
+            // @ts-ignore see here: https://github.com/oven-sh/bun/issues/16682
+            timeout: false,
+          })
+          if (!chunkAbortCtl) return res
+          return wrapSSE(res, chunkTimeout, chunkAbortCtl)
+        } finally {
+          clearTimeout(timer)
+        }
       }
 
       const bundledFn = BUNDLED_PROVIDERS[model.api.npm]
