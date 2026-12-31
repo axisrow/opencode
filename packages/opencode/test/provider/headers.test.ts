@@ -70,3 +70,30 @@ test.each(["silent", "streaming", "disabled"] as const)("provider header timeout
     },
   })
 })
+
+test.each(["text/event-stream", "Text/Event-Stream; charset=utf-8"])("provider chunk timeout: %s", async (type) => {
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      await req.text()
+      const body = new ReadableStream({
+        start(ctrl) {
+          ctrl.enqueue(new TextEncoder().encode(": connected\n\n"))
+        },
+      })
+      return new Response(body, { headers: { "content-type": type } })
+    },
+  })
+  const options = { baseURL: server.url.href, apiKey: "test", chunkTimeout: 100 }
+  const local = { npm: "@ai-sdk/openai-compatible", options, models: { "kimi-k3": { name: "Kimi" } } }
+  await using tmp = await tmpdir({ config: { provider: { local } } })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const model = await Provider.getLanguage(await Provider.getModel("local", "kimi-k3"))
+      const result = await model.doStream({ prompt: [], abortSignal: AbortSignal.timeout(2000) })
+      await expect(result.stream.pipeTo(new WritableStream())).rejects.toThrow("SSE read timed out")
+    },
+  })
+})
